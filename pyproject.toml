@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "livekit-plugins-olign"
 dynamic = ["version"]
-description = "Word timings of each user turn in a LiveKit voice agent, from the Olign forced alignment API"
+description = "Olign for LiveKit Agents: an STT that times every word, and word timings beside any STT"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Olewave, LLC", email = "info@olewave.com" }]
-keywords = ["livekit", "voice agents", "forced alignment", "word timestamps", "speech"]
+keywords = ["livekit", "voice agents", "stt", "speech-to-text", "forced alignment", "word timestamps", "speech"]
 dependencies = ["livekit-agents>=1.9", "olign>=1.2.1"]
 
 [project.urls]

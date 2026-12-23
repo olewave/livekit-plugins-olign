@@ -2,9 +2,13 @@
 
 Olign (https://olewave.com) is a forced aligner for English speech: given a
 recording and what was said, it returns where every word starts and ends, how
-sure it is of each word, and the pauses between them. TurnAligner keeps the
-last few minutes of the user's audio as it reaches the agent's STT, and sends
-one user turn at a time to the Olign API with that turn's transcript.
+sure it is of each word, and the pauses between them. Without a transcript it
+transcribes first. The plugin uses Olign two ways:
+
+- ``STT`` is the session's speech-to-text, as OpenAI's Whisper can be: each turn
+  is transcribed and aligned in one job, so every word comes with its times.
+- ``TurnAligner`` runs beside another STT. It keeps the last few minutes of the
+  user's audio and sends one turn at a time with that STT's transcript.
 """
 
 from __future__ import annotations
@@ -18,14 +22,84 @@ import time
 from collections.abc import AsyncIterable, AsyncIterator
 
 from olign import Client, OlignError, Result
+from olign.errors import ConnectionFailedError
 
 from livekit import rtc
-from livekit.agents import llm
+from livekit.agents import (NOT_GIVEN, APIConnectionError, APIConnectOptions, APIError,
+                            APIStatusError, APITimeoutError, LanguageCode, NotGivenOr, llm, stt,
+                            utils)
+from livekit.agents.types import TimedString
 
-__version__ = "0.1.0"
-__all__ = ["TurnAligner", "Client", "Result", "OlignError"]
+__version__ = "0.2.0"
+__all__ = ["STT", "TurnAligner", "Client", "Result", "OlignError"]
 
 logger = logging.getLogger("livekit.plugins.olign")
+
+
+def _align_wav(client: Client, wav: bytes, transcript: str | None, options: dict) -> Result:
+    with tempfile.TemporaryDirectory() as d:  # olign.Client uploads from a file
+        path = pathlib.Path(d, "turn.wav")
+        path.write_bytes(wav)
+        return client.align(path, transcript=transcript, **options)
+
+
+class STT(stt.STT):
+    """Olign as the session's STT. The session's VAD cuts each user turn, and Olign
+    transcribes and aligns it in one job, so every word comes with its start, end and
+    score::
+
+        session = AgentSession(stt=olign.STT(), vad=silero.VAD.load(), ...)
+
+    It does not stream: the job starts when the user stops and took 3.0 s for a 4.4 s
+    turn in our test, before the agent can reply. English only. ``word_edges`` is the
+    Olign upload's option; ``client`` defaults to an ``olign.Client`` that reads
+    ``OLIGN_KEY``. A call is bounded by ``conn_options.timeout`` (LiveKit's default, 10 s).
+    """
+
+    def __init__(self, client: Client | None = None, *, word_edges: str | None = None) -> None:
+        super().__init__(capabilities=stt.STTCapabilities(
+            streaming=False, interim_results=False, aligned_transcript="word"))
+        self.client = client or Client(poll_interval=0.5)
+        self.options = {"word_edges": word_edges}
+
+    @property
+    def model(self) -> str:
+        return "olign"
+
+    @property
+    def provider(self) -> str:
+        return "Olewave"
+
+    async def _recognize_impl(self, buffer: utils.AudioBuffer, *,
+                              language: NotGivenOr[str] = NOT_GIVEN,
+                              conn_options: APIConnectOptions) -> stt.SpeechEvent:
+        audio = utils.merge_frames(buffer)
+        try:
+            # ponytail: on timeout the worker thread keeps polling until the job ends.
+            result = await asyncio.wait_for(asyncio.to_thread(
+                _align_wav, self.client, audio.to_wav_bytes(), None, self.options),
+                conn_options.timeout)
+        except asyncio.TimeoutError:
+            raise APITimeoutError() from None
+        except (ConnectionFailedError, OSError) as e:
+            raise APIConnectionError(str(e)) from e
+        except OlignError as e:
+            if e.status:  # LiveKit retries 408, 429 and 5xx, not other 4xx
+                raise APIStatusError(str(e), status_code=e.status, body=e.body) from e
+            raise APIError(str(e), retryable=False) from e  # the job failed on this audio
+        words = [w for w in result.words if w.timed]
+        scores = [w.score / 100 for w in words if w.score is not None]
+        return stt.SpeechEvent(
+            type=stt.SpeechEventType.FINAL_TRANSCRIPT, request_id=result.job_id or "",
+            alternatives=[stt.SpeechData(
+                language=LanguageCode("en"), text=result.text,
+                start_time=words[0].begin if words else 0.0,
+                end_time=words[-1].end if words else 0.0,
+                confidence=sum(scores) / len(scores) if scores else 0.0,
+                words=[TimedString(w.word, start_time=w.begin, end_time=w.end,
+                                   confidence=NOT_GIVEN if w.score is None else w.score / 100)
+                       for w in words])],
+            recognition_usage=stt.RecognitionUsage(audio_duration=audio.duration))
 
 
 class TurnAligner:
@@ -98,10 +172,5 @@ class TurnAligner:
     async def align(self, audio: rtc.AudioFrame, transcript: str | None = None) -> Result:
         """Align any audio, a turn or a clip of your own; without a transcript Olign
         transcribes it first. Raises ``olign.OlignError`` when Olign refuses or fails."""
-        return await asyncio.to_thread(self._align, audio.to_wav_bytes(), transcript)
-
-    def _align(self, wav: bytes, transcript: str | None) -> Result:
-        with tempfile.TemporaryDirectory() as d:  # olign.Client uploads from a file
-            path = pathlib.Path(d, "turn.wav")
-            path.write_bytes(wav)
-            return self.client.align(path, transcript=transcript, **self.options)
+        return await asyncio.to_thread(_align_wav, self.client, audio.to_wav_bytes(),
+                                       transcript, self.options)

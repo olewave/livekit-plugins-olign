@@ -9,6 +9,13 @@ started and ended, the pauses between them, the speaking rate, and which words i
 least sure of. That is what a speaking coach, a reading tutor, an interview trainer or a
 language-learning agent needs to react to.
 
+There are two ways to use it:
+
+| | Code | What you get |
+|---|---|---|
+| [As the STT](#as-the-stt) | `AgentSession(stt=olign.STT(), ...)` | Olign transcribes each turn and times every word, in one job. |
+| [Beside another STT](#beside-another-stt-turnaligner) | `olign.TurnAligner()` in your `Agent` | Your STT keeps its speed. Olign times the words of its transcript. |
+
 ## Install
 
 ```bash
@@ -19,7 +26,50 @@ Create an API key under **Profile → API keys** at
 [dashboard.olewave.com](https://dashboard.olewave.com) (a new account starts with free
 credits) and put it in `OLIGN_KEY`.
 
-## Use
+## As the STT
+
+`olign.STT` is the session's speech-to-text, as OpenAI's Whisper can be. The session's
+VAD cuts each user turn, and Olign transcribes and aligns it in one job.
+
+```python
+from livekit.agents import AgentSession
+from livekit.plugins import olign, silero
+
+session = AgentSession(
+    stt=olign.STT(),        # reads OLIGN_KEY
+    vad=silero.VAD.load(),  # needed: Olign takes whole turns, not a stream
+    llm=..., tts=...,
+)
+```
+
+Every word of the final transcript comes with its times, in `SpeechData.words`. Each word
+is a `TimedString` with `start_time` and `end_time` in seconds from the start of the turn's
+audio, and `confidence` from 0 to 1. To read them, wrap `stt_node` in your `Agent`:
+
+```python
+from livekit.agents import Agent, stt
+
+
+class Coach(Agent):
+    async def stt_node(self, audio, model_settings):
+        async for ev in Agent.default.stt_node(self, audio, model_settings):
+            if ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT:
+                self.last_words = ev.alternatives[0].words
+            yield ev
+```
+
+It does not stream. The job starts when the user stops talking and took 3.0 s for a
+4.4 s turn in our test, so the agent replies that much later than with a streaming STT.
+Choose it when the timings matter more than a fast reply. When both matter, keep a
+streaming STT and use `TurnAligner` beside it.
+
+`STT(client=None, *, word_edges=None)` takes the same `client` and `word_edges` as
+[`TurnAligner`](#options). Errors become LiveKit's `APIError` types, so LiveKit retries
+a call that may pass next time (a timeout, a lost connection, `429`, `5xx`) and not one
+that cannot (no credits left, a bad key). A call is bounded by LiveKit's
+`conn_options.timeout`, 10 s by default.
+
+## Beside another STT: TurnAligner
 
 `TurnAligner` goes into your `Agent` in two places. `tap` keeps the last few minutes of
 the user's audio on its way to the STT, unchanged. `align_turn` cuts one turn out of it
@@ -61,7 +111,8 @@ and end times come from it. `result` is an
 before the user did. `score` is how sure Olign is of a word's timing, from 0 to 100. It
 is not a pronunciation grade.
 
-`align_turn` holds up the agent's reply while it runs, one to two seconds for a short turn.
+`align_turn` holds up the agent's reply while it runs, one to two seconds for a short turn,
+since Olign only aligns the transcript it is given.
 If the agent does not need the timings to reply, run it in the background and send the
 result where you need it, such as your own store or the frontend:
 
@@ -93,17 +144,19 @@ warning on the `livekit.plugins.olign` logger and returns `None`. An exception i
 yourself, call `await aligner.align(aligner.turn_audio(new_message), transcript)`, which
 raises `olign.OlignError`. `align` also takes any `rtc.AudioFrame` of your own.
 
-### Cost
+## Cost
 
-Olign bills each recording by its length, at least 10 s per recording. So every
-turn costs at least 0.5 credits during the launch promotion, and 1,000 credits are $1.
+Olign bills each recording by its length, at least 10 s per recording, whether or not
+it gets a transcript. So every turn costs at least 0.5 credits during the launch promotion, and 1,000 credits are $1.
 `timestamps="phone"` doubles that. The `X-Credits-*` headers and the dashboard show what
 has been spent.
 
-### Limits
+## Limits
 
 - **Speech-to-speech models** (an `llm.RealtimeModel` with no separate STT) do not run
-  `stt_node`, so there is no audio to tap.
+  `stt_node`, so there is no audio to tap and no STT to replace.
+- **`olign.STT` has no interim transcripts.** The session's VAD still detects when the
+  user interrupts the agent.
 - **English only**, as Olign is.
 - With `timeout_s`, a job that runs past the timeout keeps polling in a worker thread
   until it ends.
@@ -112,7 +165,7 @@ has been spent.
 
 ```bash
 pip install -e . pytest
-pytest -q tests          # the turn cutting, against a fake Olign client
+pytest -q tests          # the STT and the turn cutting, against a fake Olign client
 ```
 
 ## License

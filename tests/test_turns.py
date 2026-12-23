@@ -1,4 +1,4 @@
-"""TurnAligner cuts the right frames out of the session's audio, and a failing Olign call
+"""ForcedAligner cuts the right frames out of the session's audio, and a failing Olign call
 never raises into on_user_turn_completed (which would cost the user the agent's reply)."""
 
 import array
@@ -11,7 +11,7 @@ import olign
 from livekit import rtc
 from livekit.agents import llm
 
-from livekit.plugins.olign import TurnAligner
+from livekit.plugins.olign import ForcedAligner
 
 T0 = 1000.0
 
@@ -27,7 +27,7 @@ class FakeClient:
         return "RESULT"
 
 
-def feed(aligner: TurnAligner, monkeypatch) -> None:
+def feed(aligner: ForcedAligner, monkeypatch) -> None:
     """Ten 100 ms frames, frame i arriving at T0 + 0.1 (i + 1), every sample of it equal to i."""
     clock = iter(T0 + 0.1 * (i + 1) for i in range(10))
     monkeypatch.setattr(time, "time", lambda: next(clock))
@@ -50,7 +50,7 @@ def turn(start=None, end=None, text="what is better"):
 
 def test_turn_is_cut_from_the_kept_audio(monkeypatch):
     client = FakeClient()
-    aligner = TurnAligner(client, timestamps="phone", pad_s=0.1)
+    aligner = ForcedAligner(client, timestamps="phone", pad_s=0.1)
     feed(aligner, monkeypatch)
     # speech 0.43-0.67 s, padded to 0.33-0.77 s: frames 3 to 7 overlap it
     assert asyncio.run(aligner.align_turn(turn(T0 + 0.43, T0 + 0.67))) == "RESULT"
@@ -64,7 +64,7 @@ def test_turn_is_cut_from_the_kept_audio(monkeypatch):
 
 def test_unalignable_turns_return_none(monkeypatch):
     client = FakeClient()
-    aligner = TurnAligner(client)
+    aligner = ForcedAligner(client)
     feed(aligner, monkeypatch)
     assert asyncio.run(aligner.align_turn(turn())) is None  # no speech times (no VAD)
     assert asyncio.run(aligner.align_turn(turn(T0 + 0.4, T0 + 0.6, text=" "))) is None

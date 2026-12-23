@@ -7,7 +7,7 @@ transcribes first. The plugin uses Olign two ways:
 
 - ``STT`` is the session's speech-to-text, as OpenAI's Whisper can be: each turn
   is transcribed and aligned in one job, so every word comes with its times.
-- ``TurnAligner`` runs beside another STT. It keeps the last few minutes of the
+- ``ForcedAligner`` runs beside another STT. It keeps the last few minutes of the
   user's audio and sends one turn at a time with that STT's transcript.
 """
 
@@ -30,10 +30,14 @@ from livekit.agents import (NOT_GIVEN, APIConnectionError, APIConnectOptions, AP
                             utils)
 from livekit.agents.types import TimedString
 
-__version__ = "0.2.0"
-__all__ = ["STT", "TurnAligner", "Client", "Result", "OlignError"]
+__version__ = "0.3.0"
+__all__ = ["STT", "ForcedAligner", "Client", "Result", "OlignError"]
 
 logger = logging.getLogger("livekit.plugins.olign")
+
+# Olign takes about a second on a short turn, and each status request about 0.3 s, so a
+# short wait between polls matters (olign.Client's default is 5 s, for long recordings).
+POLL_S = 0.1
 
 
 def _align_wav(client: Client, wav: bytes, transcript: str | None, options: dict) -> Result:
@@ -50,7 +54,7 @@ class STT(stt.STT):
 
         session = AgentSession(stt=olign.STT(), vad=silero.VAD.load(), ...)
 
-    It does not stream: the job starts when the user stops and took 3.0 s for a 4.4 s
+    It does not stream: the job starts when the user stops and took 2.7 s for a 4.5 s
     turn in our test, before the agent can reply. English only. ``word_edges`` is the
     Olign upload's option; ``client`` defaults to an ``olign.Client`` that reads
     ``OLIGN_KEY``. A call is bounded by ``conn_options.timeout`` (LiveKit's default, 10 s).
@@ -59,7 +63,7 @@ class STT(stt.STT):
     def __init__(self, client: Client | None = None, *, word_edges: str | None = None) -> None:
         super().__init__(capabilities=stt.STTCapabilities(
             streaming=False, interim_results=False, aligned_transcript="word"))
-        self.client = client or Client(poll_interval=0.5)
+        self.client = client or Client(poll_interval=POLL_S)
         self.options = {"word_edges": word_edges}
 
     @property
@@ -102,8 +106,9 @@ class STT(stt.STT):
             recognition_usage=stt.RecognitionUsage(audio_duration=audio.duration))
 
 
-class TurnAligner:
-    """Times the words of each user turn with Olign. Wire it into an Agent twice::
+class ForcedAligner:
+    """Force-aligns each user turn with Olign, using the transcript of any STT. Wire it
+    into an Agent twice::
 
         def stt_node(self, audio, model_settings):
             return Agent.default.stt_node(self, self.aligner.tap(audio), model_settings)
@@ -122,8 +127,7 @@ class TurnAligner:
     def __init__(self, client: Client | None = None, *, timestamps: str = "word",
                  word_edges: str | None = None, align_untranscribed: bool = False,
                  keep_s: float = 300.0, pad_s: float = 0.4, timeout_s: float | None = 10.0) -> None:
-        # A turn takes about a second; olign.Client's default is to poll every 5 s.
-        self.client = client or Client(poll_interval=0.5)
+        self.client = client or Client(poll_interval=POLL_S)
         self.options = {"timestamps": timestamps, "word_edges": word_edges,
                         "align_untranscribed": align_untranscribed}
         self.keep_s, self.pad_s, self.timeout_s = keep_s, pad_s, timeout_s

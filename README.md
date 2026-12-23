@@ -1,20 +1,21 @@
 # livekit-plugins-olign
 
 Word timings for what the user says to a [LiveKit](https://docs.livekit.io/agents/)
-voice agent, from [Olign](https://olewave.com), Olewave's forced aligner for English
-speech.
+voice agent, from [Olign](https://olewave.com), Olewave's speech recognition and forced
+alignment API for English.
 
-Your STT tells the agent *what* the user said. Olign tells it *how*: where every word
-started and ended, the pauses between them, the speaking rate, and which words it is
-least sure of. That is what a speaking coach, a reading tutor, an interview trainer or a
-language-learning agent needs to react to.
+Olign transcribes speech and times every word by forced alignment. It also aligns a
+transcript you already have, from your own text or from another STT. Every word gets its
+start and end time and a confidence score. On request every phone gets them too. A
+speaking coach or a reading tutor can then react to how fast the user speaks and where
+they pause.
 
 There are two ways to use it:
 
 | | Code | What you get |
 |---|---|---|
 | [As the STT](#as-the-stt) | `AgentSession(stt=olign.STT(), ...)` | Olign transcribes each turn and times every word, in one job. |
-| [Beside another STT](#beside-another-stt-turnaligner) | `olign.TurnAligner()` in your `Agent` | Your STT keeps its speed. Olign times the words of its transcript. |
+| [Beside another STT](#beside-another-stt-forcedaligner) | `olign.ForcedAligner()` in your `Agent` | Your STT keeps its speed. Olign times the words of its transcript. |
 
 ## Install
 
@@ -58,20 +59,20 @@ class Coach(Agent):
             yield ev
 ```
 
-It does not stream. The job starts when the user stops talking and took 3.0 s for a
-4.4 s turn in our test, so the agent replies that much later than with a streaming STT.
+It does not stream. The job starts when the user stops talking and took 2.7 s for a
+4.5 s turn in our test, so the agent replies that much later than with a streaming STT.
 Choose it when the timings matter more than a fast reply. When both matter, keep a
-streaming STT and use `TurnAligner` beside it.
+streaming STT and use `ForcedAligner` beside it.
 
 `STT(client=None, *, word_edges=None)` takes the same `client` and `word_edges` as
-[`TurnAligner`](#options). Errors become LiveKit's `APIError` types, so LiveKit retries
+[`ForcedAligner`](#options). Errors become LiveKit's `APIError` types, so LiveKit retries
 a call that may pass next time (a timeout, a lost connection, `429`, `5xx`) and not one
 that cannot (no credits left, a bad key). A call is bounded by LiveKit's
 `conn_options.timeout`, 10 s by default.
 
-## Beside another STT: TurnAligner
+## Beside another STT: ForcedAligner
 
-`TurnAligner` goes into your `Agent` in two places. `tap` keeps the last few minutes of
+`ForcedAligner` goes into your `Agent` in two places. `tap` keeps the last few minutes of
 the user's audio on its way to the STT, unchanged. `align_turn` cuts one turn out of it
 and sends it to Olign with that turn's transcript.
 
@@ -83,7 +84,7 @@ from livekit.plugins import olign
 class Coach(Agent):
     def __init__(self) -> None:
         super().__init__(instructions="You are a friendly speaking coach. ...")
-        self.olign = olign.TurnAligner()  # reads OLIGN_KEY
+        self.olign = olign.ForcedAligner()  # reads OLIGN_KEY
 
     def stt_node(self, audio, model_settings):
         return Agent.default.stt_node(self, self.olign.tap(audio), model_settings)
@@ -125,11 +126,11 @@ result where you need it, such as your own store or the frontend:
 
 ### Options
 
-`TurnAligner(client=None, *, timestamps="word", word_edges=None, align_untranscribed=False, keep_s=300, pad_s=0.4, timeout_s=10)`
+`ForcedAligner(client=None, *, timestamps="word", word_edges=None, align_untranscribed=False, keep_s=300, pad_s=0.4, timeout_s=10)`
 
 | option | what it does |
 |---|---|
-| `client` | An `olign.Client`, for a key or base URL of your own. The default reads `OLIGN_KEY` and polls every 0.5 s. |
+| `client` | An `olign.Client`, for a key or base URL of your own. The default reads `OLIGN_KEY` and polls every 0.1 s. |
 | `timestamps` | `"word"`, or `"phone"` for each word's phones too, at twice the price. |
 | `word_edges` | `"audible"` to time words as a listener hears them, for clean recordings. |
 | `align_untranscribed` | Also align speech the transcript left out, such as fillers. Olign ignores it for clips of 15 s or less, which is most turns. |

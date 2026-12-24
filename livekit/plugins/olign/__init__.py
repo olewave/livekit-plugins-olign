@@ -30,7 +30,7 @@ from livekit.agents import (NOT_GIVEN, APIConnectionError, APIConnectOptions, AP
                             utils)
 from livekit.agents.types import TimedString
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 __all__ = ["STT", "ForcedAligner", "Client", "Result", "OlignError"]
 
 logger = logging.getLogger("livekit.plugins.olign")

@@ -162,6 +162,29 @@ has been spent.
 - With `timeout_s`, a job that runs past the timeout keeps polling in a worker thread
   until it ends.
 
+## Recordings at a URL: the Olign MCP server
+
+To let the agent's LLM align a recording that sits at a URL, such as a podcast episode
+or a call recording, give the session Olign's MCP server. No plugin is needed.
+
+```python
+import os
+
+from livekit.agents import AgentSession, mcp
+
+session = AgentSession(
+    ...,
+    mcp_servers=[mcp.MCPServerHTTP(
+        "https://api.olewave.com/olign/mcp",
+        headers={"Authorization": f"Bearer {os.environ['OLIGN_KEY']}"},
+        client_session_timeout_seconds=100,
+    )],
+)
+```
+
+Keep `client_session_timeout_seconds` near 100. LiveKit's default of 5 s is shorter than
+an `align` call, which waits up to 45 s for its result.
+
 ## Develop
 
 ```bash
